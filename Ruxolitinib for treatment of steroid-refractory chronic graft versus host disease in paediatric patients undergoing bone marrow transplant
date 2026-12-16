@@ -1,0 +1,348 @@
+---
+title: "Formulary - BNF linkage"
+author: "Luke Steventon"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+library(tidyverse)
+library(kableExtra)
+library(broom)
+library(ggplot2)
+library(skimr)
+library(survminer)
+library(survival)
+library(rbin)
+library(readr)
+library(here)
+library(fuzzyjoin)
+library(lubridate)
+knitr::opts_chunk$set(echo = TRUE)
+here()
+#setwd("K:\\QNAP\\BRCT\\SACT project\\LSanalysis\\Rstudio")
+setwd("C://Users//stevel5//PycharmProjects//re502_cmp//data//Dupilumab 01MAY2019-19NOV2026")
+getwd()
+```
+
+Read in Epic data extraction for patients treated with Ruxolitinib 01MAY2019-01DEC2026.
+According to Standard Data Extraction using Pycharm.
+```{r}
+setwd("C://Users//stevel5//PycharmProjects//re502_cmp//data//Ruxolitinib 01MAY2019 - 01DEC2026")
+getwd()
+#Read pharmacy files
+demographics<-read_csv(
+  "demographics.csv",
+  col_names = TRUE,
+  col_types = cols(.default = col_character()),
+  col_select = NULL) 
+
+diagnoses<-read_csv(
+  "diagnoses.csv",
+  col_names = TRUE,
+  col_types = cols(.default = col_character()),
+  col_select = NULL) 
+
+problem_list<-read_csv(
+  "problem_list.csv",
+  col_names = TRUE,
+  col_types = cols(.default = col_character()),
+  col_select = NULL) 
+
+procedures<-read_csv(
+  "procedures.csv",
+  col_names = TRUE,
+  col_types = cols(.default = col_character()),
+  col_select = NULL) 
+
+bed_stays<-read_csv(
+  "bed_stays.csv",
+  col_names = TRUE,
+  col_types = cols(.default = col_character()),
+  col_select = NULL) 
+
+episodes<-read_csv(
+  "episodes.csv",
+  col_names = TRUE,
+  col_types = cols(.default = col_character()),
+  col_select = NULL)
+
+theatre_list<-read_csv(
+  "theatre_list.csv",
+  col_names = TRUE,
+  col_types = cols(.default = col_character()),
+  col_select = NULL)
+
+medication_admins<-read_csv(
+  "medication_admins.csv",
+  col_names = TRUE,
+  col_types = cols(.default = col_character()),
+  col_select = NULL)
+
+lab_components<-read_csv(
+  "lab_components.csv",
+  col_names = TRUE,
+  col_types = cols(.default = col_character()),
+  col_select = NULL)
+
+indications<-read_csv(
+  "C://Users//stevel5//PycharmProjects//re502_cmp//data//Dupilumab 01MAY2019-19NOV2026//indications1.csv",
+  col_names = TRUE,
+  col_types = cols(.default = col_character()),
+  col_select = NULL) 
+```
+Ruxolitinib for GVHD. Need to isolate the cohort who have undergone HSCT.
+```{r}
+demographics |> 
+  count(project_id) #N=61
+
+transplant_procedures<-procedures |> 
+  filter(str_detect(proc_name, "transplant|Transplant|HSCT|Allograft|allograft|autograft")) |> 
+  arrange(project_id, start_datetime) |>  #arrange by ID and transplant. Some patients have more than one transplant
+  distinct(project_id, .keep_all=T) |>  #keep only first transplant.
+  mutate(transplant_datetime=as_datetime(start_datetime)) |> 
+  mutate(transplant_datetime=as_datetime(end_datetime)) |> 
+  select(-start_datetime, -end_datetime)
+
+transplant_procedures |>   count(project_id) #n=51 patients who have a record of transplant
+```
+Link demographics to transplant details
+```{r}
+transplant_cohort<-transplant_procedures |>
+  select(-dre_data_source) |> 
+  merge(demographics, by = "project_id")
+```
+
+Link all treatments given to patient record.
+Define ruxolitinib treatments and ruxolitinib start date.
+```{r}
+#Merge all medications and define start of ruxolitinib treatment
+medication_admins2<-medication_admins |> 
+  group_by(project_id) |> 
+  mutate(ruxolitinib=ifelse(str_detect(drug_name, "ruxoli|RUXOLIT|Ruxolit"), start_datetime, NA)) |> 
+  fill(ruxolitinib, .direction="updown") |> 
+  mutate(ruxolitinib_start=min(ruxolitinib)) |> 
+  select(-ruxolitinib) |> 
+  ungroup()
+```
+
+Define treatments given before and after transplant
+```{r}
+cohort<-transplant_cohort |> 
+  select(project_id, transplant_datetime, proc_name, birth_date, death_date,sex_name) |> 
+  arrange(project_id, transplant_datetime) |> 
+  distinct(project_id,.keep_all=T) |> 
+  merge(medication_admins2, by ="project_id") |> 
+  mutate(time_from_transplant_to_med=difftime(start_datetime,transplant_datetime,  units = "days")) |> 
+  arrange(project_id,start_datetime) |> 
+  mutate(birth_date=as.Date(birth_date)) |> 
+  mutate(death_date=as.Date(death_date)) |> 
+  mutate(survival_from_transplant=difftime(death_date, transplant_datetime, units = "days")) |> 
+  mutate(age_at_transplant=as.numeric(difftime(transplant_datetime, birth_date, , units = "weeks")/52))
+
+cohort|> 
+  filter(time_from_transplant_to_med>100) |> 
+  distinct(project_id,.keep_all=T) #N=47/51 remain on some kind of medication 100 days post-transplant. expected period for chronic GVHD
+
+cohort|> 
+  distinct(project_id,.keep_all=T) |> 
+  select(age_at_transplant) |> 
+  filter(age_at_transplant<12) # n=46/51 were under 12 at time of transplant
+```
+
+Inclusion criteria: define corticosteroid treatment post-transplant and flag treatments given:
+```{r}
+cohort<-cohort |> 
+  mutate(corticosteroid_flag=ifelse(str_detect(drug_name, "HYDROCORTISONE|CORTISONE|PRENIDOSONE|PREDNISOLONE|DEXAMETHASONE|TRIAMCINOLONE|BETAMETHASONE|FLUDROCORTISONE|BUDENO"),1,NA)) 
+
+cohort |> 
+  filter(corticosteroid_flag==1) |> 
+  count(project_id) #n=51/51 received corticosteroid at some point
+
+#Mutate if corticosteroid given before ruxolitinib
+cohort<-cohort |> 
+  mutate(corticosteroid_start=ifelse(corticosteroid_flag==1, start_datetime,NA)) |> 
+  group_by(project_id) |> 
+  fill(corticosteroid_start,.direction="updown") |> 
+  mutate(corticosteroid_start=min(corticosteroid_start)) |> 
+  mutate(corticosteroid_before_rux=ifelse(corticosteroid_start<ruxolitinib_start,1,NA)) |> 
+  ungroup()
+
+cohort |> 
+  distinct(project_id,.keep_all=T) |> 
+  count(corticosteroid_before_rux) #n=50/51 had corticosteroid before ruxolitinib
+
+cohort |> 
+  filter(is.na(corticosteroid_before_rux)) |>#n=1 
+  count(project_id)
+```
+
+
+Link primary diagnosis:
+```{r}
+diagnoses |> 
+  filter(primary_diagnoses=="1") |> 
+  count(diag_name) |> 
+  arrange(desc(n))
+```
+
+
+
+
+Define chronic GvHD as this is not contained in diagnoses.
+Generally defined as complications 100 days post-transplant affecting multiple organ systems:
+```{r}
+diagnoses |> 
+  select(project_id, start_datetime:diag_name, diag_nat_code) |> 
+  distinct(project_id, diag_nat_code, start_datetime, end_datetime,.keep_all=T) |> 
+  pivot_wider(
+names_from = diag_name,
+values_from = diag_nat_code
+)
+  group_by(project_id)
+```
+
+Investigate diagnoses/study outcomes contained in the data
+```{r}
+#Do we have graft versus host defined?
+diagnoses |> 
+  filter(str_detect(diag_nat_code, "D898")) |> #n=5/51 have a diagnosis of gvhd in diagnostic table, therefore not reliable to define cohort?
+  count(project_id)
+
+lab_components |> 
+  filter(str_detect(component_name, "skin"))
+```
+
+Outcomes of interest contained in the diagnostic data:
+1 - Bone marrow transplant rejection
+2 - GI symptoms: Non-infective gastroenteritis and colitis, unspecified
+3 - Lung disorders: Other disorders of lung
+    Acute respiratory failure: type I (hypoxic)
+    Acute respiratory failure: type unspecified
+    Abscess of lung without pneumonia
+    Abnormal findings in specimens from respiratory organs and thorax: abnormal microbiological findings
+    Adult respiratory distress syndrome
+    Benign neoplasm: bronchus and lung
+    Dependence on respirator
+    Influenza with other respiratory manifestations, seasonal influenza virus identified
+    Other disorders of lung
+    Other specified diseases of upper respiratory tract
+    Pulmonary mycobacterial infection
+    Respiratory arrest
+    Respiratory disorder, unspecified				
+    Respiratory disorders in other diseases classified elsewhere				
+    Respiratory distress syndrome of newborn				
+    Respiratory failure, unspecified				
+    Respiratory failure, unspecified: type I (hypoxic)				
+    Respiratory failure, unspecified: type II (hypercapnic)	2		
+    Respiratory failure, unspecified: type unspecified				
+    Respiratory syncytial virus as the cause of diseases classified to other chapters				
+    Respiratory syncytial virus pneumonia
+    Respiratory tuberculosis unspecified, without mention of bacteriological or histological confirmation
+    Secondary malignant neoplasm of lung
+    Tuberculosis of lung, confirmed by culture only
+    Unspecified acute lower respiratory infection
+4 - Cytopenia
+5 - Liver toxicity
+    Other specified diseases of liver		
+    Abnormal results of liver function studies			
+    Liver disease, unspecified			
+    Inflammatory liver disease, unspecified				
+    Abscess of liver		
+    Fatty (change of) liver, not elsewhere classified		
+    Acute and subacute hepatic failure		
+    Abnormal findings on diagnostic imaging of liver and biliary tract
+6 - Infections
+    Adenovirus infection, unspecified site
+    Bacterial infection, unspecified
+    Herpesviral infection, unspecified
+    Local infection of skin and subcutaneous tissue, unspecified
+    Mycobacterial infection, unspecified
+    Other bacterial infections of unspecified site
+    Other intestinal Escherichia coli infections				
+    Other specified bacterial intestinal infections
+    Other specified intestinal infections
+    Other viral infections of unspecified site
+    Salmonella infection, unspecified
+    Staphylococcal infection, unspecified site
+    Urinary tract infection, site not specified
+    
+```{r}
+diagnoses |> 
+  select(project_id, start_datetime:diag_name, diag_nat_code) |> 
+  filter(str_detect(diag_name, "lung|Lung|LUNG|Respirat|respirato|Respirat|Acute liver|acute liver|liver injury|hepatic|infection")) |> 
+  count(diag_name)
+  distinct(project_id, diag_nat_code, start_datetime, end_datetime,.keep_all=T) |> 
+  pivot_wider(
+names_from = diag_name,
+values_from = diag_nat_code
+)
+ 
+  
+  diagnoses |> 
+  select(project_id, start_datetime:diag_name, diag_nat_code) |> 
+  filter(str_detect(diag_name, "liver|hepatic|Liver")) |> 
+  count(diag_name) |> 
+  arrange(desc(n))
+```
+
+Laboratory outcomes:
+3 - Cytopaenias
+Anemia (Low Red Blood Cells)
+
+.
+Leukopenia (Low White Blood Cells)
+
+.
+Thrombocytopenia (Low Platelets)
+
+.
+Pancytopenia (Low Counts of All Three Blood Cell Types)
+
+4 - Acute liver injury
+    Total bilirubin	17375			
+    POC Urine Bilirubin	1914			
+    Conjugated bilirubin (BC)	1706			
+    Total bilirubin (BU + BC)	1706			
+    Unconjugated bilirubin (BU)	1705			
+    Total Bilirubin POC	679	
+```{r}
+#Liver toxicity
+lab_components |> 
+  filter(str_detect(component_name, "bilirubin|Bilirubin|BILIRUBIN|LIVER|Liver|liver")) |> 
+  count(component_name) |> 
+  arrange(desc(n))
+
+#Anaemia
+lab_components |> 
+  filter(str_detect(component_name, "Hb|Haemoglobin|red blood|Red blood|Leuko|WBC")) |> 
+  count(component_name) |> 
+  arrange(desc(n))
+
+#Leukopaenia
+lab_components |> 
+  filter(str_detect(component_name, "Leuko|WBC")) |> 
+  count(component_name) |> 
+  arrange(desc(n))
+
+#Thrombocytopaenia
+lab_components |> 
+  filter(str_detect(component_name, "Platelet Count|plate")) |> 
+  count(component_name) |> 
+  arrange(desc(n))
+```
+
+
+
+
+Summary of characteristics:
+```{r}
+library(tableone)
+library(gtsummary)
+summary_data<- cohort|> 
+  distinct(project_id,.keep_all=T) |> 
+  select(age_at_transplant, sex_name, proc_name) 
+
+tbl_summary(summary_data)
+```
+
