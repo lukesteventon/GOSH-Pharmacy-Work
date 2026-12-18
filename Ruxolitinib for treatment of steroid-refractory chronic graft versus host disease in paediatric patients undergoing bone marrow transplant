@@ -20,16 +20,12 @@ library(fuzzyjoin)
 library(lubridate)
 knitr::opts_chunk$set(echo = TRUE)
 here()
-#setwd("K:\\QNAP\\BRCT\\SACT project\\LSanalysis\\Rstudio")
-setwd("C://Users//stevel5//PycharmProjects//re502_cmp//data//Dupilumab 01MAY2019-19NOV2026")
-getwd()
 ```
 
 Read in Epic data extraction for patients treated with Ruxolitinib 01MAY2019-01DEC2026.
 According to Standard Data Extraction using Pycharm.
 ```{r}
 setwd("C://Users//stevel5//PycharmProjects//re502_cmp//data//Ruxolitinib 01MAY2019 - 01DEC2026")
-getwd()
 #Read pharmacy files
 demographics<-read_csv(
   "demographics.csv",
@@ -90,11 +86,20 @@ indications<-read_csv(
   col_names = TRUE,
   col_types = cols(.default = col_character()),
   col_select = NULL) 
+
+#BMT Dataset
 ```
+
+Define chronic GvHD as this is not contained in diagnoses.
+Generally defined as complications 100 days post-transplant affecting multiple organ systems.
+This will be derived from the BMT dataset.
+```{r}
+```
+
 Ruxolitinib for GVHD. Need to isolate the cohort who have undergone HSCT.
 ```{r}
 demographics |> 
-  count(project_id) #N=61
+  count(project_id) #n=61
 
 transplant_procedures<-procedures |> 
   filter(str_detect(proc_name, "transplant|Transplant|HSCT|Allograft|allograft|autograft")) |> 
@@ -111,6 +116,9 @@ Link demographics to transplant details
 transplant_cohort<-transplant_procedures |>
   select(-dre_data_source) |> 
   merge(demographics, by = "project_id")
+
+transplant_cohort |> 
+  count(project_id) #n=51 all patients preserved.
 ```
 
 Link all treatments given to patient record.
@@ -119,7 +127,7 @@ Define ruxolitinib treatments and ruxolitinib start date.
 #Merge all medications and define start of ruxolitinib treatment
 medication_admins2<-medication_admins |> 
   group_by(project_id) |> 
-  mutate(ruxolitinib=ifelse(str_detect(drug_name, "ruxoli|RUXOLIT|Ruxolit"), start_datetime, NA)) |> 
+  mutate(ruxolitinib=as.Date(ifelse(str_detect(drug_name, "ruxoli|RUXOLIT|Ruxolit"), start_datetime, NA))) |> #Change mutation to date_time if we need the time.
   fill(ruxolitinib, .direction="updown") |> 
   mutate(ruxolitinib_start=min(ruxolitinib)) |> 
   select(-ruxolitinib) |> 
@@ -133,16 +141,22 @@ cohort<-transplant_cohort |>
   arrange(project_id, transplant_datetime) |> 
   distinct(project_id,.keep_all=T) |> 
   merge(medication_admins2, by ="project_id") |> 
-  mutate(time_from_transplant_to_med=difftime(start_datetime,transplant_datetime,  units = "days")) |> 
+  mutate(time_from_transplant_to_med=as.numeric(difftime(start_datetime,transplant_datetime,  units = "days"))) |> 
+  mutate(time_from_transplant_to_rux=as.numeric(difftime(ruxolitinib_start,transplant_datetime,  units = "days"))) |> 
   arrange(project_id,start_datetime) |> 
   mutate(birth_date=as.Date(birth_date)) |> 
   mutate(death_date=as.Date(death_date)) |> 
-  mutate(survival_from_transplant=difftime(death_date, transplant_datetime, units = "days")) |> 
+  mutate(survival_from_transplant=as.numeric(difftime(death_date, transplant_datetime, units = "days"))) |> 
   mutate(age_at_transplant=as.numeric(difftime(transplant_datetime, birth_date, , units = "weeks")/52))
+```
 
+Exclusion: how long do we require patients to be treated with other corticosteroids before they go onto ruxolitinib? As it should be second-line.
+From GVHD. Specifically, it is characterized by symptoms that do not improve after treatment with prednisone at a dose of ≥0.5 mg/kg/day or 1 mg/kg every other day for 1–2 months.
+Becca advises they may be started on rux very quickly as keeping children on steroids has risks.
+```{r}
 cohort|> 
-  filter(time_from_transplant_to_med>100) |> 
-  distinct(project_id,.keep_all=T) #N=47/51 remain on some kind of medication 100 days post-transplant. expected period for chronic GVHD
+  filter(time_from_transplant_to_rux>60) |> 
+  distinct(project_id,.keep_all=T) #N=40/51 had two months of steroids before starting ruxolitinib
 
 cohort|> 
   distinct(project_id,.keep_all=T) |> 
@@ -150,10 +164,18 @@ cohort|>
   filter(age_at_transplant<12) # n=46/51 were under 12 at time of transplant
 ```
 
-Inclusion criteria: define corticosteroid treatment post-transplant and flag treatments given:
+Inclusion criteria: define corticosteroid treatment post-transplant and flag treatments given.
+Need to consider creams, presuabmyl we want systemic corticosteroids as inclusion criteria. 
 ```{r}
 cohort<-cohort |> 
-  mutate(corticosteroid_flag=ifelse(str_detect(drug_name, "HYDROCORTISONE|CORTISONE|PRENIDOSONE|PREDNISOLONE|DEXAMETHASONE|TRIAMCINOLONE|BETAMETHASONE|FLUDROCORTISONE|BUDENO"),1,NA)) 
+  mutate(corticosteroid_flag=ifelse(str_detect(drug_name, "HYDROCORTISONE|CORTISONE|PRENIDOSONE|PREDNISOLONE|DEXAMETHASONE|TRIAMCINOLONE|BETAMETHASONE|FLUDROCORTISONE|BUDENO"),1,NA)) |>  #flag corticosteroids
+  mutate(systemic_steroid=ifelse(!str_detect(drug_name, "CREAM|OINTMENT|DROPS|MOUSSE|SPRAY"),1,NA))
+
+cohort |> 
+  filter(corticosteroid_flag==1) |> 
+  #filter(str_detect(drug_name, "OINTMENT|CREAM|DROPS")) |> 
+  count(drug_name) |> 
+  arrange(desc(n))
 
 cohort |> 
   filter(corticosteroid_flag==1) |> 
@@ -173,7 +195,7 @@ cohort |>
   count(corticosteroid_before_rux) #n=50/51 had corticosteroid before ruxolitinib
 
 cohort |> 
-  filter(is.na(corticosteroid_before_rux)) |>#n=1 
+  filter(is.na(corticosteroid_before_rux)) |>#n=1. Consider excluding this patient if we need to define study entry by failure on 1st-line steroids.
   count(project_id)
 ```
 
@@ -186,27 +208,12 @@ diagnoses |>
   arrange(desc(n))
 ```
 
-
-
-
-Define chronic GvHD as this is not contained in diagnoses.
-Generally defined as complications 100 days post-transplant affecting multiple organ systems:
-```{r}
-diagnoses |> 
-  select(project_id, start_datetime:diag_name, diag_nat_code) |> 
-  distinct(project_id, diag_nat_code, start_datetime, end_datetime,.keep_all=T) |> 
-  pivot_wider(
-names_from = diag_name,
-values_from = diag_nat_code
-)
-  group_by(project_id)
-```
-
-Investigate diagnoses/study outcomes contained in the data
+Investigate diagnoses/study outcomes.
+Again this will be defined by the BMT dataset.
 ```{r}
 #Do we have graft versus host defined?
 diagnoses |> 
-  filter(str_detect(diag_nat_code, "D898")) |> #n=5/51 have a diagnosis of gvhd in diagnostic table, therefore not reliable to define cohort?
+  filter(str_detect(diag_nat_code, "D898|D89.")) |> #n=5/51 have a diagnosis of cGvHD in diagnostic table, therefore not reliable to define cohort? This should be derived from BMT data.
   count(project_id)
 
 lab_components |> 
@@ -271,7 +278,6 @@ Outcomes of interest contained in the diagnostic data:
 diagnoses |> 
   select(project_id, start_datetime:diag_name, diag_nat_code) |> 
   filter(str_detect(diag_name, "lung|Lung|LUNG|Respirat|respirato|Respirat|Acute liver|acute liver|liver injury|hepatic|infection")) |> 
-  count(diag_name)
   distinct(project_id, diag_nat_code, start_datetime, end_datetime,.keep_all=T) |> 
   pivot_wider(
 names_from = diag_name,
@@ -279,7 +285,7 @@ values_from = diag_nat_code
 )
  
   
-  diagnoses |> 
+diagnoses |> 
   select(project_id, start_datetime:diag_name, diag_nat_code) |> 
   filter(str_detect(diag_name, "liver|hepatic|Liver")) |> 
   count(diag_name) |> 
@@ -309,9 +315,14 @@ Pancytopenia (Low Counts of All Three Blood Cell Types)
 ```{r}
 #Liver toxicity
 lab_components |> 
-  filter(str_detect(component_name, "bilirubin|Bilirubin|BILIRUBIN|LIVER|Liver|liver")) |> 
+  filter(str_detect(component_name, "Alanine Transaminase (ALT)|Alanine tra|ALT|alanine trans|bilirubin|Bilirubin|BILIRUBIN|LIVER|Liver|liver")) |> 
   count(component_name) |> 
   arrange(desc(n))
+
+lab_components |> 
+  count(component_name) |> 
+  arrange(desc(n))
+
 
 #Anaemia
 lab_components |> 
@@ -331,6 +342,41 @@ lab_components |>
   count(component_name) |> 
   arrange(desc(n))
 ```
+Create table flagging under or over range for lab outcomes.
+Epic data has a flag however CTCAE criteria will use baseline values as the measure for grading therefore will need to code this in.
+```{r}
+#Calculate baseline ALT value
+cohort_bloods<-cohort |> 
+  select(project_id, transplant_datetime, ruxolitinib_start) |> 
+  distinct(project_id,.keep_all=T) |> 
+  merge(lab_components, by = "project_id") |> 
+  mutate(Value=as.numeric(Value)) |> 
+  mutate(abnormal=as.numeric(abnormal)) |> 
+  mutate(test_time=as_datetime(start_datetime)) |> 
+  mutate(timediff=difftime(test_time, ruxolitinib_start, units = "days")) |> 
+  mutate(baseline_ALT=as_datetime(ifelse(str_detect(component_name,"Alanine Transam")&timediff<0,test_time,NA))) |> #Baseline ALT defined as closest reading before ruxolitinib initiation. This will match basleine bloods in an RCT and can be described
+  #group_by(project_id) |> 
+  arrange(project_id, timediff) |> 
+  group_by(project_id) |> 
+  mutate(timediff=as.numeric(timediff)) |> 
+  filter(timediff<0) |> 
+  mutate(timediffmax=max(timediff)) |> 
+  mutate(baseline_ALT=ifelse(timediff==timediffmax, Value,NA)) |> 
+  fill(baseline_ALT, .direction="updown") |> 
+  ungroup() |> 
+  filter(str_detect(component_name,"Alanine Transam")&timediff==timediffmax) |> 
+  select(project_id, Value,component_name, timediff,baseline_ALT,timediffmax) #This calculates baseline as nearest before ruxolitinb start. This code can be changed to change the calculation.
+
+cohort_bloods |> 
+  select(project_id, baseline_ALT) |> 
+  merge(cohort, by= "project_id")
+```
+
+Use baseline values to calculate CTCAE grading at each time point:
+```{r}
+#Use basle
+```
+
 
 
 
@@ -344,5 +390,8 @@ summary_data<- cohort|>
   select(age_at_transplant, sex_name, proc_name) 
 
 tbl_summary(summary_data)
+
+summary_data |> 
+  filter(age_at_transplant<2&age_at_transplant>0.5) #n=11 between 6 months and 2 years. this should be a selected cohort.
 ```
 
