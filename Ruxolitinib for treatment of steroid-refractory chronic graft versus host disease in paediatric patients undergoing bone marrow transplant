@@ -315,7 +315,7 @@ Pancytopenia (Low Counts of All Three Blood Cell Types)
 ```{r}
 #Liver toxicity
 lab_components |> 
-  filter(str_detect(component_name, "Alanine Transaminase (ALT)|Alanine tra|ALT|alanine trans|bilirubin|Bilirubin|BILIRUBIN|LIVER|Liver|liver")) |> 
+  filter(str_detect(component_name, "Alanine|Alanine Transaminase (ALT)|Alanine tra|ALT|alanine|aminotran|Alanine Amino|bilirubin|Bilirubin|BILIRUBIN|LIVER|Liver|liver")) |> 
   count(component_name) |> 
   arrange(desc(n))
 
@@ -365,11 +365,37 @@ cohort_bloods<-cohort |>
   fill(baseline_ALT, .direction="updown") |> 
   ungroup() |> 
   filter(str_detect(component_name,"Alanine Transam")&timediff==timediffmax) |> 
-  select(project_id, Value,component_name, timediff,baseline_ALT,timediffmax) #This calculates baseline as nearest before ruxolitinb start. This code can be changed to change the calculation.
+  select(project_id, Value,component_name, timediff,baseline_ALT,timediffmax) #This calculates baseline as nearest before ruxolitinb start. This code can be changed to change the calculation. 
 
 cohort_bloods |> 
   select(project_id, baseline_ALT) |> 
-  merge(cohort, by= "project_id")
+  merge(cohort, by= "project_id") #By this method only 15/51 have ALT before ruxolitinib start. Can't be right. 
+
+#This method uses first ALT after ruxolitinib start as baseline
+cohort_bloods<-cohort |> 
+  select(project_id, transplant_datetime, ruxolitinib_start) |> 
+  distinct(project_id,.keep_all=T) |> 
+  merge(lab_components, by = "project_id") |> 
+  mutate(Value=as.numeric(Value)) |> 
+  mutate(abnormal=as.numeric(abnormal)) |> 
+  mutate(test_time=as_datetime(start_datetime)) |> 
+  mutate(timediff=difftime(test_time, ruxolitinib_start, units = "days")) |> 
+  mutate(baseline_ALT=as_datetime(ifelse(str_detect(component_name,"Alanine Transam")&timediff<0,test_time,NA))) |> #Baseline ALT defined as closest reading before ruxolitinib initiation. This will match basleine bloods in an RCT and can be described
+  #group_by(project_id) |> 
+  arrange(project_id, timediff) |> 
+  group_by(project_id) |> 
+  mutate(timediff=as.numeric(timediff)) |> 
+  filter(timediff>0) |> 
+  mutate(timediffmax=min(timediff)) |> 
+  mutate(baseline_ALT=ifelse(timediff==timediffmax, Value,NA)) |> 
+  fill(baseline_ALT, .direction="updown") |> 
+  ungroup() |> 
+  filter(str_detect(component_name,"Alanine Transam")&timediff==timediffmax) |> 
+  select(project_id, Value,component_name, timediff,baseline_ALT,timediffmax) #This calculates baseline as nearest before ruxolitinb start. This code can be changed to change the calculation. 
+
+cohort_bloods |> 
+  select(project_id, baseline_ALT) |> 
+  merge(cohort, by= "project_id") #By this method only 21/51 have ALT after ruxolitinib start
 ```
 
 Use baseline values to calculate CTCAE grading at each time point:
