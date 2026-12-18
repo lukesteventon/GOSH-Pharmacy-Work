@@ -364,13 +364,17 @@ cohort_bloods<-cohort |>
   mutate(baseline_ALT=ifelse(timediff==timediffmax, Value,NA)) |> 
   fill(baseline_ALT, .direction="updown") |> 
   ungroup() |> 
+  mutate(baseline_ALT_normal=ifelse(baseline_ALT<35&baseline_ALT>10,"Yes", "No")) |> 
   filter(str_detect(component_name,"Alanine Transam")&timediff==timediffmax) |> 
-  select(project_id, Value,component_name, timediff,baseline_ALT,timediffmax) #This calculates baseline as nearest before ruxolitinb start. This code can be changed to change the calculation. 
+  select(project_id, Value,component_name, timediff,baseline_ALT,baseline_ALT_normal,timediffmax)#This calculates baseline as nearest before ruxolitinb start. This code can be changed to change the calculation. 
 
 cohort_bloods |> 
-  select(project_id, baseline_ALT) |> 
-  merge(cohort, by= "project_id") #By this method only 15/51 have ALT before ruxolitinib start. Can't be right. 
+  select(project_id, baseline_ALT,baseline_ALT_normal) |> 
+  merge(cohort, by= "project_id") #By this method only 15/51 have ALT before ruxolitinib start. Can't be right.
+```
 
+
+```{r}
 #This method uses first ALT after ruxolitinib start as baseline
 cohort_bloods<-cohort |> 
   select(project_id, transplant_datetime, ruxolitinib_start) |> 
@@ -390,8 +394,9 @@ cohort_bloods<-cohort |>
   mutate(baseline_ALT=ifelse(timediff==timediffmax, Value,NA)) |> 
   fill(baseline_ALT, .direction="updown") |> 
   ungroup() |> 
+  mutate(baseline_ALT_normal=ifelse(baseline_ALT<35&baseline_ALT>10,"Yes", "No")) |> 
   filter(str_detect(component_name,"Alanine Transam")&timediff==timediffmax) |> 
-  select(project_id, Value,component_name, timediff,baseline_ALT,timediffmax) #This calculates baseline as nearest before ruxolitinb start. This code can be changed to change the calculation. 
+  select(project_id, Value,component_name, timediff,baseline_ALT,baseline_ALT_normal,timediffmax) #This calculates baseline as nearest before ruxolitinb start. This code can be changed to change the calculation. 
 
 cohort_bloods |> 
   select(project_id, baseline_ALT) |> 
@@ -400,7 +405,18 @@ cohort_bloods |>
 
 Use baseline values to calculate CTCAE grading at each time point:
 ```{r}
-#Use basle
+#Use baseline to calculate ALT grade
+cohort_bloods |> 
+  select(project_id, baseline_ALT,baseline_ALT_normal) |> 
+  merge(cohort, by= "project_id") |> 
+  select(project_id, transplant_datetime, ruxolitinib_start,baseline_ALT,baseline_ALT_normal) |> 
+  distinct(project_id,.keep_all=T) |> 
+  merge(lab_components, by = "project_id") |> 
+  mutate(Value=as.numeric(Value)) |> 
+  mutate(high_range=as.numeric(high_range)) |> 
+  mutate(ALT_ratio=ifelse(str_detect(component_name, "(ALT)"),Value/high_range,NA)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"(ALT)")&ALT_ratio<3&baseline_ALT_normal=="Yes","1",NA)) |> 
+  filter(!is.na(CTCAE_grade))
 ```
 
 
