@@ -127,7 +127,7 @@ Define ruxolitinib treatments and ruxolitinib start date.
 #Merge all medications and define start of ruxolitinib treatment
 medication_admins2<-medication_admins |> 
   group_by(project_id) |> 
-  mutate(ruxolitinib=as.Date(ifelse(str_detect(drug_name, "ruxoli|RUXOLIT|Ruxolit"), start_datetime, NA))) |> #Change mutation to date_time if we need the time.
+  mutate(ruxolitinib=as_datetime(ifelse(str_detect(drug_name, "ruxoli|RUXOLIT|Ruxolit"), start_datetime, NA))) |> #Change mutation to date_time if we need the time.
   fill(ruxolitinib, .direction="updown") |> 
   mutate(ruxolitinib_start=min(ruxolitinib)) |> 
   select(-ruxolitinib) |> 
@@ -346,7 +346,9 @@ Create table flagging under or over range for lab outcomes.
 Epic data has a flag however CTCAE criteria will use baseline values as the measure for grading therefore will need to code this in.
 ```{r}
 #Calculate baseline ALT value
-cohort_bloods<-cohort |> 
+#cohort_bloods<-
+  
+  cohort |> 
   select(project_id, transplant_datetime, ruxolitinib_start) |> 
   distinct(project_id,.keep_all=T) |> 
   merge(lab_components, by = "project_id") |> 
@@ -366,7 +368,7 @@ cohort_bloods<-cohort |>
   ungroup() |> 
   mutate(baseline_ALT_normal=ifelse(baseline_ALT<35&baseline_ALT>10,"Yes", "No")) |> 
   filter(str_detect(component_name,"Alanine Transam")&timediff==timediffmax) |> 
-  select(project_id, Value,component_name, timediff,baseline_ALT,baseline_ALT_normal,timediffmax)#This calculates baseline as nearest before ruxolitinb start. This code can be changed to change the calculation. 
+  select(project_id, Value,component_name, timediff,baseline_ALT,baseline_ALT_normal,test_time, ruxolitinib_start,timediffmax)#This calculates baseline as nearest before ruxolitinb start. This code can be changed to change the calculation. 
 
 cohort_bloods |> 
   select(project_id, baseline_ALT,baseline_ALT_normal) |> 
@@ -387,52 +389,76 @@ cohort |>
 
 
 ```{r}
-#This method uses first ALT after ruxolitinib start as baseline
-cohort_bloods<-cohort |> 
+#Define baseline bloods as first reading immediately before ruxolitinib initiation
+baseline_bloods<-  cohort |> 
   select(project_id, transplant_datetime, ruxolitinib_start) |> 
   distinct(project_id,.keep_all=T) |> 
   merge(lab_components, by = "project_id") |> 
-  filter(!is.na(Value)) |> 
   mutate(Value=as.numeric(Value)) |> 
+  filter(!is.na(Value)) |> 
   mutate(abnormal=as.numeric(abnormal)) |> 
-  mutate(test_time=as_datetime(start_datetime)) |> 
+  mutate(test_time=as_datetime(collected_datetime)) |> 
   mutate(timediff=difftime(test_time, ruxolitinib_start, units = "days")) |> 
   mutate(baseline_ALT=as_datetime(ifelse(str_detect(component_name,"(ALT)")&timediff<0,test_time,NA))) |> #Baseline ALT defined as closest reading before ruxolitinib initiation. This will match basleine bloods in an RCT and can be described
   #group_by(project_id) |> 
+  mutate(baseline_bilirubin=as_datetime(ifelse(component_name=="Total bilirubin"&timediff<0,test_time,NA))) |> 
+  mutate(baseline_Hb=as_datetime(ifelse(component_name=="Hb"&timediff<0,test_time,NA))) |> 
+  mutate(baseline_WBC=as_datetime(ifelse(component_name=="WBC"&timediff<0,test_time,NA))) |> 
+
   arrange(project_id, timediff) |> 
   group_by(project_id) |> 
   mutate(timediff=as.numeric(timediff)) |> 
   filter(!is.na(Value)) |> 
   filter(timediff>=0) |> 
   mutate(timediffmax=min(timediff)) |> 
-  mutate(baseline_ALT=ifelse(timediff==timediffmax, Value,NA)) |> 
+  mutate(baseline_ALT=ifelse(timediff==timediffmax&str_detect(component_name, "(ALT)"), Value,NA)) |>
+  mutate(baseline_bilirubin=ifelse(timediff==timediffmax&str_detect(component_name, "Total bilirubin"), Value,NA)) |> 
+  mutate(baseline_Hb=ifelse(timediff==min(timediff)&str_detect(component_basename,"HB"), Value,NA)) |> # this part is broken - timediff doesn't match so it won't pull through baseline Hb. Not sure why.
+  mutate(baseline_WBC=ifelse(timediff==timediffmax&str_detect(component_name,"WBC1"), Value,NA)) |> 
   fill(baseline_ALT, .direction="updown") |> 
+  fill(baseline_bilirubin, .direction="updown") |>
+  fill(baseline_Hb, .direction="updown") |>
+  fill(baseline_WBC, .direction="updown") |> 
   ungroup() |> 
-  mutate(baseline_ALT_normal=ifelse(baseline_ALT<35&baseline_ALT>10,"Yes", "No")) |> #correct up to here 
-  filter(str_detect(component_name,"(ALT)")) |>#count(project_id) #&timediff==timediffmax) |> 
+  filter(str_detect(component_name,"(ALT)")|component_name=="Total bilirubin"|component_name=="Hb"|component_name=="WBC") |>#count(project_id) #&timediff==timediffmax) |> 
   arrange(project_id, timediff) |> 
+  distinct(project_id,component_name,.keep_all=T) |> 
+  mutate(baseline_ALT=ifelse(str_detect(component_name, "(ALT)"),Value,NA)) |> 
+  mutate(baseline_bilirubin=ifelse(str_detect(component_name, "bilirubin"),Value,NA)) |> 
+  mutate(baseline_Hb=ifelse(str_detect(component_name, "Hb"),Value,NA)) |> 
+  mutate(baseline_WBC=ifelse(str_detect(component_name, "WBC"),Value,NA)) |> 
+  group_by(project_id) |> 
+  fill(everything(),.direction="updown") |> 
+  mutate(baseline_ALT_normal=ifelse(baseline_ALT<35&baseline_ALT>10,"Yes", "No")) |> #according to CTCAE
+  mutate(baseline_bilirubin_normal=ifelse(baseline_bilirubin<18,"Yes", "No")) |> #according to CTCAE
+  mutate(baseline_Hb_normal=ifelse(baseline_Hb<=145&baseline_Hb>=115,"Yes", "No")) |> #Definition of normal Hb changes throughout childhood, therefore use baseline with caution
+  mutate(baseline_WBC_normal=ifelse(baseline_WBC>=5&baseline_WBC<=15,"Yes", "No")) |> 
+  select(project_id, component_name,baseline_ALT,baseline_ALT_normal,baseline_bilirubin,baseline_bilirubin_normal,baseline_Hb,baseline_Hb_normal,baseline_WBC,baseline_WBC_normal,ruxolitinib_start, test_time,timediffmax,timediff) |> 
   distinct(project_id,.keep_all=T) |> 
-  select(project_id, Value,component_name, timediff,baseline_ALT,baseline_ALT_normal,timediffmax) #This calculates baseline as nearest before ruxolitinb start. This code can be changed to change the calculation. 
+  select(-component_name) |> 
+  ungroup()
 
-cohort_bloods |> 
-  select(project_id, baseline_ALT) |> 
-  merge(cohort, by= "project_id") |> #By this method 51/51 have ALT after ruxolitinib start
+baseline_bloods |>  
+  merge(cohort, by= "project_id") |> #By this method 51/51 have baseline bloods coded in
   count(project_id)
 ```
 
 Use baseline values to calculate CTCAE grading at each time point:
 ```{r}
 #Use baseline to calculate ALT grade
-cohort_bloods |> 
-  select(project_id, baseline_ALT,baseline_ALT_normal) |> 
-  merge(cohort, by= "project_id") |> 
-  select(project_id, transplant_datetime, ruxolitinib_start,baseline_ALT,baseline_ALT_normal) |> 
-  distinct(project_id,.keep_all=T) |> 
+baseline_bloods |> 
   merge(lab_components, by = "project_id") |> 
-  mutate(Value=as.numeric(Value)) |> 
+  mutate(Value=as.numeric(Value)) |>
+  filter(!is.na(Value)) |> 
+  mutate(abnormal=as.numeric(abnormal)) |> 
+  mutate(test_time=as_datetime(collected_datetime)) |> 
+  mutate(timediff=difftime(test_time, ruxolitinib_start, units = "days")) |> 
   mutate(high_range=as.numeric(high_range)) |> 
+  mutate(low_range=as.numeric(low_range)) |> 
+
+  #Mutate CTCAE grade for ALT according to CTCAE criteria - may change if different in paediatric
   mutate(ALT_ratio=ifelse(str_detect(component_name, "(ALT)"),Value/baseline_ALT,NA)) |> 
-  mutate(CTCAE_grade=ifelse(str_detect(component_name,"(ALT)")&ALT_ratio<=3&baseline_ALT_normal=="Yes","1",NA)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"(ALT)")&ALT_ratio<=1.5&baseline_ALT_normal=="Yes","0",NA)) |> 
   mutate(CTCAE_grade=ifelse(str_detect(component_name,"(ALT)")&ALT_ratio>=1.5&ALT_ratio<=3&baseline_ALT_normal=="No","1",CTCAE_grade)) |> 
   mutate(CTCAE_grade=ifelse(str_detect(component_name,"(ALT)")&ALT_ratio>3&ALT_ratio<=5&baseline_ALT_normal=="Yes","2",CTCAE_grade)) |> 
   mutate(CTCAE_grade=ifelse(str_detect(component_name,"(ALT)")&ALT_ratio>3&ALT_ratio<=5&baseline_ALT_normal=="No","2",CTCAE_grade)) |>
@@ -440,8 +466,42 @@ cohort_bloods |>
   mutate(CTCAE_grade=ifelse(str_detect(component_name,"(ALT)")&ALT_ratio>5&ALT_ratio<=20&baseline_ALT_normal=="Yes","3",CTCAE_grade)) |> 
   mutate(CTCAE_grade=ifelse(str_detect(component_name,"(ALT)")&ALT_ratio>20&baseline_ALT_normal=="No","4",CTCAE_grade)) |> 
   mutate(CTCAE_grade=ifelse(str_detect(component_name,"(ALT)")&ALT_ratio>20&baseline_ALT_normal=="Yes","4",CTCAE_grade)) |> 
-  filter(!is.na(CTCAE_grade)) |> 
-  select(project_id, baseline_ALT,ALT_ratio, baseline_ALT_normal, CTCAE_grade) 
+  #Mutate bilirubin CTCAE grades
+  mutate(bilirubin_ratio=ifelse(str_detect(component_name, "bilirubin"),Value/baseline_bilirubin,NA)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"bilirubin")&Value<=18,"0",CTCAE_grade)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"bilirubin")&bilirubin_ratio<=1.5&Value>18&baseline_bilirubin_normal=="Yes","1",CTCAE_grade)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"bilirubin")&bilirubin_ratio<=1.5&bilirubin_ratio>1&baseline_bilirubin_normal=="No","1",CTCAE_grade)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"bilirubin")&bilirubin_ratio>1.5&bilirubin_ratio<=3&baseline_bilirubin_normal=="Yes","2",CTCAE_grade)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"bilirubin")&bilirubin_ratio>1.5&bilirubin_ratio<=3&baseline_bilirubin_normal=="No","2",CTCAE_grade)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"bilirubin")&bilirubin_ratio>3&bilirubin_ratio<=10&baseline_bilirubin_normal=="Yes","3",CTCAE_grade)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"bilirubin")&bilirubin_ratio>3&bilirubin_ratio<=10&baseline_bilirubin_normal=="No","3",CTCAE_grade)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"bilirubin")&bilirubin_ratio>10&baseline_bilirubin_normal=="Yes","4",CTCAE_grade)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"bilirubin")&bilirubin_ratio>10&baseline_bilirubin_normal=="No","4",CTCAE_grade)) |> 
+  #Mutate Hb bilirubin grades
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"Hb")&Value>=low_range,"0",CTCAE_grade)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"Hb")&Value>=100&Value<low_range,"1",CTCAE_grade)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"Hb")&Value>=80&Value<100,"2",CTCAE_grade)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"Hb")&Value<80,"3",CTCAE_grade)) |> 
+  #Mutate white blood cell decreased by CTCAE grades
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"WBC")&Value>=low_range,"0",CTCAE_grade)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"WBC")&Value<low_range&Value>=3,"1",CTCAE_grade)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"WBC")&Value>=2&Value<=3,"2",CTCAE_grade)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"WBC")&Value>=1&Value<=2,"3",CTCAE_grade)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"WBC")&Value<1,"4",CTCAE_grade)) |> 
+  #Mutate platelet count decreased by CTCAE grades#
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"Platelet")&Value>=low_range,"0",CTCAE_grade)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"Platelet")&Value<low_range&Value>=75,"1",CTCAE_grade)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"Platelet")&Value<75&Value>=50,"2",CTCAE_grade)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"Platelet")&Value<50&Value>=25,"3",CTCAE_grade)) |> 
+  mutate(CTCAE_grade=ifelse(str_detect(component_name,"Platelet")&Value<25,"4",CTCAE_grade)) |> 
+  filter(!is.na(CTCAE_grade)) |>
+  
+  arrange(project_id, timediff) |> 
+  select(project_id,component_name, Value,Unit, low_range, high_range, CTCAE_grade,component_name, test_time, ruxolitinib_start, timediff) 
+
+baseline_bloods |> 
+  merge(lab_components, by = "project_id") |> 
+  filter(str_detect(TestName, "bili"))
 ```
 
 
